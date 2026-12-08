@@ -1,112 +1,85 @@
-// Sunset Strikers — every sound is synthesized with WebAudio, no audio files.
-// One job: whistle, kick, bounce, click and the crowd's goal cheer.
+// Synthesized sounds only (WebAudio, no audio files): a kick thump, whistles
+// and a goal cheer. Everything is guarded so a missing or suspended
+// AudioContext simply means silence, never a crash.
 
-export class SoundBank {
-  constructor() {
-    this.ctx = null;
-    this.muted = false;
-  }
+export function createAudio() {
+  let ctx = null;
+  let muted = false;
 
-  // Browsers only allow audio after a gesture; call from any key or click.
-  unlock() {
-    try {
-      if (!this.ctx) {
+  function ac() {
+    if (muted) return null;
+    if (!ctx) {
+      try {
         const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        this.ctx = new AC();
+        ctx = new AC();
+      } catch {
+        return null;
       }
-      if (this.ctx.state === 'suspended') void this.ctx.resume();
-    } catch {
-      this.ctx = null;
     }
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
   }
 
-  toggleMute() {
-    this.muted = !this.muted;
-    return this.muted;
+  function tone(f0, f1, dur, type, vol, delay = 0) {
+    const c = ac();
+    if (!c) return;
+    const t = c.currentTime + delay;
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(Math.max(1, f0), t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g);
+    g.connect(c.destination);
+    o.start(t);
+    o.stop(t + dur + 0.02);
   }
 
-  tone(freqA, freqB, seconds, type, volume) {
-    if (!this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freqA, t0);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(1, freqB), t0 + seconds);
-    gain.gain.setValueAtTime(volume, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + seconds);
-    osc.connect(gain).connect(this.ctx.destination);
-    osc.start(t0);
-    osc.stop(t0 + seconds + 0.02);
+  function noiseBurst(dur, freq, vol, delay = 0) {
+    const c = ac();
+    if (!c) return;
+    const t = c.currentTime + delay;
+    const count = Math.floor(c.sampleRate * dur);
+    const buf = c.createBuffer(1, count, c.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < count; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / count);
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    const f = c.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = freq;
+    f.Q.value = 0.8;
+    const g = c.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(c.destination);
+    src.start(t);
   }
 
-  noise(seconds, volume, freqA, freqB) {
-    if (!this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime;
-    const len = Math.max(1, Math.floor(this.ctx.sampleRate * seconds));
-    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(freqA, t0);
-    filter.frequency.exponentialRampToValueAtTime(freqB, t0 + seconds);
-    filter.Q.value = 0.8;
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(volume, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + seconds);
-    src.connect(filter).connect(gain).connect(this.ctx.destination);
-    src.start(t0);
-  }
-
-  // A boot meeting the ball: low thump, harder when the kick is harder.
-  kick(power) {
-    const p = Math.min(1, Math.max(0.2, power));
-    this.tone(150, 55, 0.09, 'sine', 0.25 + 0.3 * p);
-    this.noise(0.05, 0.12 * p, 900, 300);
-  }
-
-  bounce() {
-    this.tone(110, 70, 0.06, 'sine', 0.12);
-  }
-
-  click() {
-    this.tone(660, 520, 0.05, 'square', 0.08);
-  }
-
-  // A referee's whistle: `times` short blasts.
-  whistle(times) {
-    if (!this.ctx || this.muted) return;
-    for (let i = 0; i < times; i++) {
-      const at = this.ctx.currentTime + i * 0.28;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      const lfo = this.ctx.createOscillator();
-      const lfoGain = this.ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.value = 2350;
-      lfo.type = 'sine';
-      lfo.frequency.value = 28;
-      lfoGain.gain.value = 90;
-      lfo.connect(lfoGain).connect(osc.frequency);
-      gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.linearRampToValueAtTime(0.11, at + 0.02);
-      gain.gain.setValueAtTime(0.11, at + 0.2);
-      gain.gain.linearRampToValueAtTime(0.0001, at + 0.26);
-      osc.connect(gain).connect(this.ctx.destination);
-      osc.start(at);
-      osc.stop(at + 0.3);
-      lfo.start(at);
-      lfo.stop(at + 0.3);
-    }
-  }
-
-  // The crowd erupts: a swell of noise that rises and falls.
-  cheer() {
-    this.noise(1.8, 0.5, 500, 2400);
-    this.noise(1.2, 0.3, 900, 3200);
-  }
+  return {
+    unlock() {
+      ac();
+    },
+    setMuted(m) {
+      muted = m;
+    },
+    kick(power = 1) {
+      tone(150, 55, 0.09, 'sine', 0.5 * power);
+      noiseBurst(0.05, 900, 0.2 * power);
+    },
+    // 'start': two blasts, 'goal': one short blast, 'full': three blasts.
+    whistle(kind = 'start') {
+      const blasts = kind === 'full' ? [0, 0.35, 0.7] : kind === 'goal' ? [0] : [0, 0.3];
+      for (const d of blasts) tone(2100, 1900, 0.22, 'square', 0.1, d);
+    },
+    cheer() {
+      noiseBurst(1.4, 750, 0.32);
+      tone(520, 780, 0.5, 'triangle', 0.11, 0.05);
+      tone(660, 990, 0.5, 'triangle', 0.09, 0.15);
+    },
+  };
 }
