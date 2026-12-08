@@ -1,73 +1,84 @@
-// Sunset Strikers — boot and the frame loop.
-// One job: size the canvas, wire input and sound, run the game, and expose a
-// small debug handle so the game can be driven and checked from outside.
+// Sunset Strikers — bootstrap: canvas, input, audio, the fixed-step loop.
+// URL params: ?seed= (RNG seed, default 7), ?shot=goal|shot|action|fulltime
+// (stage a screenshot moment), ?auto=1 (both teams AI, for play-testing).
 
-import { SoundBank } from './audio.js';
-import { Game } from './game.js';
-import { Input } from './input.js';
-import { drawScene } from './render.js';
+import { createGame, update, startMatch } from './game.js';
+import { draw } from './render.js';
+import { createInput } from './input.js';
+import { createAudio } from './audio.js';
 import { applyShot } from './shots.js';
-import { VIEW } from './config.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-canvas.width = VIEW.w;
-canvas.height = VIEW.h;
 
-const sounds = new SoundBank();
-const game = new Game(sounds);
-const input = new Input(canvas);
-
-// Fit the 1280x720 frame into the window, keeping its shape.
-function fitCanvas() {
-  const scale = Math.min(window.innerWidth / VIEW.w, window.innerHeight / VIEW.h);
-  canvas.style.width = `${Math.floor(VIEW.w * scale)}px`;
-  canvas.style.height = `${Math.floor(VIEW.h * scale)}px`;
-}
-window.addEventListener('resize', fitCanvas);
-fitCanvas();
-
-window.addEventListener('keydown', () => sounds.unlock());
-canvas.addEventListener('mousedown', () => sounds.unlock());
-
-// A staged screenshot scene (?shot=action) or a plain title screen.
-const params = new URLSearchParams(window.location.search);
+const params = new URLSearchParams(location.search);
+const seed = Number(params.get('seed') || '7');
 const shot = params.get('shot');
+const auto = params.get('auto') === '1';
+
+const game = createGame(seed, { auto });
+const input = createInput(canvas);
+const audio = createAudio();
+
+window.addEventListener('keydown', () => audio.unlock());
+window.addEventListener('pointerdown', () => audio.unlock());
+
 if (shot) {
-  game.placeKickoff('home');
   applyShot(game, shot);
+} else if (auto) {
+  // Demo match: skip the title screen so it plays itself.
+  startMatch(game);
 }
 
-// A small read-only handle for tests: state, clock control, nothing a
-// player could use to cheat a live match.
-window.__game = {
-  game,
-  state() {
-    return {
-      phase: game.phase,
-      score: { ...game.score },
-      clock: game.clock,
-      ball: { x: Math.round(game.ball.x), y: Math.round(game.ball.y) },
-      controlled: game.controlled ? `${game.controlled.team}-${game.controlled.role}` : null,
-      shots: { ...game.stats.shots },
-      saves: { ...game.stats.saves },
-    };
-  },
-  setClock(seconds) {
-    game.clock = seconds;
-  },
-  start() {
-    if (game.phase === 'title') game.startMatch();
-  },
-};
-
+const STEP = 1 / 60;
 let last = performance.now();
+let acc = 0;
+
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  game.update(dt, input);
-  drawScene(ctx, game, now / 1000);
+  acc += dt * game.timeScale;
+  let steps = 0;
+  while (acc >= STEP && steps < 5) {
+    update(game, STEP, input, audio);
+    acc -= STEP;
+    steps++;
+  }
+  if (steps === 5) acc = 0;
   input.endFrame();
+  draw(ctx, game, now / 1000);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+
+// Test hooks for automated play-tests: inspect state, fast-forward time,
+// and force a goal by rolling the ball into the net.
+window.__game = {
+  state: game,
+  phase: () => game.phase,
+  score: () => ({ ...game.score }),
+  clock: () => game.clock,
+  start: () => startMatch(game),
+  setTimeScale: (s) => {
+    game.timeScale = s;
+  },
+  forceGoal: (team) => {
+    const b = game.ball;
+    b.owner = null;
+    // Place the ball past the keeper's catch radius (30) so it is sure
+    // to cross the line instead of being saved on the doorstep.
+    if (team === 'SUN') {
+      b.x = 1175;
+      b.y = 360;
+      b.vx = 600;
+      b.vy = 0;
+    } else {
+      b.x = 105;
+      b.y = 360;
+      b.vx = -600;
+      b.vy = 0;
+    }
+    b.z = 0;
+    b.vz = 0;
+  },
+};
